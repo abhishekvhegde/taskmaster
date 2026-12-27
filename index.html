@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Task Map">
+<title>Task Map</title>
+<style>
+  :root { --bg:#0f1115; --ink:#e8eaf0; --dim:#8a90a0; --line:#3a4054; --accent:#6ea8fe; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:-apple-system,system-ui,sans-serif; overflow:hidden; touch-action:none; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; }
+  #bar { position:fixed; left:0; right:0; bottom:0; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); background:rgba(15,17,21,.92); border-top:1px solid var(--line); display:flex; gap:8px; }
+  #bar input { flex:1; min-width:0; padding:12px; border-radius:10px; border:1px solid var(--line); background:#181b22; color:var(--ink); font-size:16px; }
+  button { padding:12px 14px; border-radius:10px; border:0; background:var(--accent); color:#06101f; font-weight:600; font-size:15px; }
+  button.ghost { background:#232838; color:var(--ink); }
+  #panel { position:fixed; left:0; right:0; bottom:0; transform:translateY(110%); transition:transform .2s; background:#171a21; border-top:1px solid var(--line); padding:14px 14px calc(14px + env(safe-area-inset-bottom)); border-radius:16px 16px 0 0; z-index:5; }
+  #panel.open { transform:none; }
+  #panel h3 { margin:0 0 8px; font-size:17px; }
+  #panel .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  #top { position:fixed; top:calc(8px + env(safe-area-inset-top)); left:12px; right:12px; display:flex; gap:8px; align-items:center; justify-content:space-between; }
+  #hint { font-size:12px; color:var(--dim); pointer-events:none; }
+  #top button { padding:8px 12px; font-size:13px; }
+  #sync { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:flex-end; z-index:10; }
+  #sync.open { display:flex; }
+  #syncbox { width:100%; background:#171a21; border-radius:16px 16px 0 0; padding:14px 14px calc(14px + env(safe-area-inset-bottom)); }
+  #syncbox textarea { width:100%; height:38vh; background:#0f1115; color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; font-family:ui-monospace,Menlo,monospace; }
+  #syncbox .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  #msg { font-size:13px; color:var(--dim); margin-top:6px; min-height:16px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top">
+  <div id="hint">Tap a bubble to open it.</div>
+  <button id="bSync" class="ghost">Sync</button>
+</div>
+
+<div id="panel">
+  <h3 id="ptitle"></h3>
+  <div class="row">
+    <button id="bDone">Done</button>
+    <button id="bChild" class="ghost">Add linked task</button>
+    <button id="bLink" class="ghost">Link to...</button>
+    <button id="bRename" class="ghost">Rename</button>
+    <button id="bDel" class="ghost">Delete</button>
+    <button id="bClose" class="ghost">Close</button>
+  </div>
+</div>
+
+<div id="sync">
+  <div id="syncbox">
+    <h3 style="margin:0 0 8px">Sync with Claude</h3>
+    <textarea id="txt" placeholder="Your map as text appears here. To import, paste text here and tap Import."></textarea>
+    <div id="msg"></div>
+    <div class="row">
+      <button id="bExport">Export and copy</button>
+      <button id="bImport" class="ghost">Import</button>
+      <button id="bSyncClose" class="ghost">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="bar">
+  <input id="inp" placeholder="New task..." enterkeyhint="done">
+  <button id="add">Add</button>
+</div>
+
+<script>
+const KEY = 'taskmap.v1';
+let S = JSON.parse(localStorage.getItem(KEY) || 'null') || { nodes:[], edges:[], next:1 };
+const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, dpr = window.devicePixelRatio || 1;
+let cam = { x:0, y:0, z:1 };
+function resize(){ W = innerWidth; H = innerHeight; cv.width = W*dpr; cv.height = H*dpr; }
+addEventListener('resize', resize); resize();
+
+const toWorld = (sx, sy) => ({ x:(sx - W/2)/cam.z - cam.x, y:(sy - H/2)/cam.z - cam.y });
+const nodeById = id => S.nodes.find(n => n.id === id);
+const edgesOf = id => S.edges.filter(e => e.a === id || e.b === id);
+const R = n => 22 + Math.min(14, edgesOf(n.id).length * 3);
+
+function addNode(title, linkTo){
+  const around = linkTo ? nodeById(linkTo) : null;
+  const ang = Math.random() * Math.PI * 2;
+  const n = { id:S.next++, title, done:false,
+    x: around ? around.x + Math.cos(ang)*90 : (Math.random()-.5)*120,
+    y: around ? around.y + Math.sin(ang)*90 : (Math.random()-.5)*120,
+    vx:0, vy:0 };
+  S.nodes.push(n);
+  if (around) S.edges.push({ a:around.id, b:n.id });
+  save(); return n;
+}
+
+function step(){
+  const ns = S.nodes;
+  for (let i=0;i<ns.length;i++){
+    for (let j=i+1;j<ns.length;j++){
+      const a=ns[i], b=ns[j];
+      let dx=b.x-a.x, dy=b.y-a.y, d2=dx*dx+dy*dy+.01, d=Math.sqrt(d2);
+      const f = 2600/d2; dx/=d; dy/=d;
+      a.vx-=dx*f; a.vy-=dy*f; b.vx+=dx*f; b.vy+=dy*f;
+    }
+  }
+  for (const e of S.edges){
+    const a=nodeById(e.a), b=nodeById(e.b); if(!a||!b) continue;
+    let dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)+.01;
+    const f=(d-110)*0.02; dx/=d; dy/=d;
+    a.vx+=dx*f; a.vy+=dy*f; b.vx-=dx*f; b.vy-=dy*f;
+  }
+  for (const n of ns){
+    if (n === dragging) { n.vx=n.vy=0; continue; }
+    n.vx -= n.x*0.002; n.vy -= n.y*0.002;
+    n.vx*=0.85; n.vy*=0.85; n.x+=n.vx; n.y+=n.vy;
+  }
+}
+
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+  ctx.translate(W/2,H/2); ctx.scale(cam.z,cam.z); ctx.translate(cam.x,cam.y);
+  ctx.strokeStyle='#3a4054'; ctx.lineWidth=1.5;
+  for (const e of S.edges){
+    const a=nodeById(e.a), b=nodeById(e.b); if(!a||!b) continue;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  }
+  for (const n of S.nodes){
+    const r=R(n);
+    ctx.beginPath(); ctx.arc(n.x,n.y,r,0,Math.PI*2);
+    ctx.fillStyle = n.done ? '#16331f' : '#1d2230';
+    ctx.fill();
+    ctx.lineWidth = (n === selected || n === linking) ? 3 : 1.5;
+    ctx.strokeStyle = n === linking ? '#facc15' : n.done ? '#4ade80' : '#6ea8fe';
+    ctx.stroke();
+    ctx.fillStyle = n.done ? '#8fd6a8' : '#e8eaf0';
+    ctx.font = '12px -apple-system, system-ui, sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    const t = n.title.length > 14 ? n.title.slice(0,13)+'…' : n.title;
+    ctx.fillText(t, n.x, n.y);
+  }
+}
+
+let selected=null, dragging=null, linking=null, moved=false;
+const pts = new Map(); let pinch0=null;
+
+function hit(sx, sy){
+  const p = toWorld(sx, sy);
+  for (let i=S.nodes.length-1;i>=0;i--){
+    const n=S.nodes[i], r=R(n)+6;
+    if ((p.x-n.x)**2 + (p.y-n.y)**2 <= r*r) return n;
+  }
+  return null;
+}
+
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x:e.clientX, y:e.clientY });
+  moved=false;
+  if (pts.size === 2){ const [a,b]=[...pts.values()]; pinch0={ d:Math.hypot(a.x-b.x,a.y-b.y), z:cam.z }; dragging=null; return; }
+  dragging = hit(e.clientX, e.clientY);
+});
+cv.addEventListener('pointermove', e => {
+  const prev = pts.get(e.pointerId); if (!prev) return;
+  const cur = { x:e.clientX, y:e.clientY }; pts.set(e.pointerId, cur);
+  if (pts.size === 2 && pinch0){
+    const [a,b]=[...pts.values()]; const d=Math.hypot(a.x-b.x,a.y-b.y);
+    cam.z = Math.max(.3, Math.min(3, pinch0.z * d / pinch0.d)); moved=true; return;
+  }
+  const dx=cur.x-prev.x, dy=cur.y-prev.y;
+  if (Math.abs(dx)+Math.abs(dy) > 1) moved=true;
+  if (dragging){ const p=toWorld(cur.x,cur.y); dragging.x=p.x; dragging.y=p.y; }
+  else { cam.x += dx/cam.z; cam.y += dy/cam.z; }
+});
+function up(e){
+  const wasPinch = pts.size === 2;
+  pts.delete(e.pointerId); if (pts.size < 2) pinch0=null;
+  if (wasPinch) return;
+  if (!moved){
+    const n = hit(e.clientX, e.clientY);
+    if (linking && n && n !== linking){
+      if (!S.edges.some(x => (x.a===linking.id&&x.b===n.id)||(x.a===n.id&&x.b===linking.id))) S.edges.push({ a:linking.id, b:n.id });
+      linking=null; save(); closePanel();
+    } else if (n) openPanel(n);
+    else closePanel();
+  } else save();
+  dragging=null;
+}
+cv.addEventListener('pointerup', up);
+cv.addEventListener('pointercancel', up);
+
+const panel=document.getElementById('panel'), ptitle=document.getElementById('ptitle');
+function openPanel(n){ selected=n; ptitle.textContent=n.title + (n.done?'  (done)':''); document.getElementById('bDone').textContent = n.done ? 'Undo done' : 'Done'; panel.classList.add('open'); }
+function closePanel(){ selected=null; linking=null; panel.classList.remove('open'); }
+
+document.getElementById('bDone').onclick = () => { selected.done = !selected.done; save(); closePanel(); };
+document.getElementById('bChild').onclick = () => { const t=prompt('Linked task:'); if(t&&t.trim()) addNode(t.trim(), selected.id); closePanel(); };
+document.getElementById('bLink').onclick = () => { linking=selected; panel.classList.remove('open'); };
+document.getElementById('bRename').onclick = () => { const t=prompt('New name:', selected.title); if(t&&t.trim()){ selected.title=t.trim(); save(); } closePanel(); };
+document.getElementById('bDel').onclick = () => {
+  if(!confirm('Delete this task?')) return;
+  S.nodes = S.nodes.filter(n=>n!==selected);
+  S.edges = S.edges.filter(e=>e.a!==selected.id && e.b!==selected.id);
+  save(); closePanel();
+};
+document.getElementById('bClose').onclick = closePanel;
+
+// ---- Sync: export the map as plain text, or import text back ----
+const syncEl=document.getElementById('sync'), txt=document.getElementById('txt'), msg=document.getElementById('msg');
+document.getElementById('bSync').onclick = () => { msg.textContent=''; txt.value=''; syncEl.classList.add('open'); };
+document.getElementById('bSyncClose').onclick = () => syncEl.classList.remove('open');
+
+document.getElementById('bExport').onclick = async () => {
+  const out = { nodes:S.nodes.map(n => ({ id:n.id, title:n.title, done:n.done })), edges:S.edges, next:S.next };
+  txt.value = JSON.stringify(out, null, 1);
+  try { await navigator.clipboard.writeText(txt.value); msg.textContent='Copied. Paste it to Claude.'; }
+  catch(e){ txt.select(); msg.textContent='Select all and copy this text, then paste it to Claude.'; }
+};
+
+document.getElementById('bImport').onclick = () => {
+  try {
+    const d = JSON.parse(txt.value);
+    if (!Array.isArray(d.nodes) || !Array.isArray(d.edges)) throw new Error('bad');
+    const old = new Map(S.nodes.map(n => [n.id, n]));
+    S = { next: d.next || (Math.max(0, ...d.nodes.map(n => n.id)) + 1), edges: d.edges,
+      nodes: d.nodes.map(n => {
+        const o = old.get(n.id);
+        return { id:n.id, title:n.title, done:!!n.done,
+          x: o ? o.x : (Math.random()-.5)*160, y: o ? o.y : (Math.random()-.5)*160, vx:0, vy:0 };
+      }) };
+    save(); syncEl.classList.remove('open');
+  } catch(e){ msg.textContent='That text did not look right. Nothing was changed.'; }
+};
+
+const inp=document.getElementById('inp');
+function addFromBar(){ const t=inp.value.trim(); if(!t) return; addNode(t); inp.value=''; }
+document.getElementById('add').onclick = addFromBar;
+inp.addEventListener('keydown', e => { if(e.key==='Enter') addFromBar(); });
+
+if (S.nodes.length === 0){
+  const a=addNode('My tasks'); addNode('Apply for Scapia card', a.id); addNode('Compare flight offers', a.id);
+}
+
+(function loop(){ step(); draw(); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
