@@ -73,7 +73,7 @@
 </div>
 
 <script>
-const KEY='taskmaster.brain.v1';
+const KEY='taskmaster.brain.v2';
 const REGIONS=[
  {id:'work',name:'Work',color:'#6ea8fe',a:0},
  {id:'pleasure',name:'Pleasure',color:'#f472b6',a:1},
@@ -125,7 +125,7 @@ function project(p){
 
 // A cloud of faint dots makes the brain shape. Fixed once so it does not flicker.
 const SHELL=[];
-for(let i=0;i<420;i++){
+for(let i=420;i>0;i--){
  const u=Math.random()*Math.PI*2, v=Math.acos(2*Math.random()-1);
  const x=Math.sin(v)*Math.cos(u), y=Math.sin(v)*Math.sin(u), z=Math.cos(v);
  const ang=(Math.atan2(x,z)+Math.PI*2)%(Math.PI*2);
@@ -192,7 +192,7 @@ function hit(sx,sy){
  for(const n of S.nodes){
   if(focus&&n.region!==focus)continue;
   const p=project(n),d=Math.hypot(p.sx-sx,p.sy-sy),r=(14*p.s)+10;
-  if(d<r&&p.z<bd){best=n;bd=p.z;}
+  if(r>d&&bd>p.z){best=n;bd=p.z;}
  }
  return best;
 }
@@ -200,7 +200,7 @@ function hitRegion(sx,sy){
  let best=null,bd=1e9;
  for(const r of REGIONS){
   const p=project(regionCenter(r.id)),d=Math.hypot(p.sx-sx,p.sy-sy);
-  if(d<90*p.s&&d<bd){best=r.id;bd=d;}
+  if(90*p.s>d&&bd>d){best=r.id;bd=d;}
  }
  return best;
 }
@@ -222,7 +222,7 @@ cv.addEventListener('pointermove',e=>{
 });
 function up(e){
  const wasPinch=pts.size===2;
- pts.delete(e.pointerId);if(pts.size<2)pinch0=null;
+ pts.delete(e.pointerId);if(2>pts.size)pinch0=null;
  if(pts.size===0)down=false;
  if(wasPinch||moved)return;
  const n=hit(e.clientX,e.clientY);
