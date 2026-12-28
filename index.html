@@ -73,6 +73,14 @@
 </div>
 
 <script>
+window.onerror=function(m,src,line,col){
+ const d=document.createElement('div');
+ d.style.cssText='position:fixed;top:60px;left:12px;right:12px;z-index:99;color:#ff6b6b;font:14px monospace';
+ d.textContent='Error: '+m+' (line '+line+', col '+col+')';
+ document.body.appendChild(d);
+};
+</script>
+<script>
 const KEY='taskmaster.brain.v2';
 const REGIONS=[
  {id:'work',name:'Work',color:'#6ea8fe',a:0},
